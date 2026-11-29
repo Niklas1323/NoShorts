@@ -880,6 +880,9 @@ class BottomBarOverlay(
     /** Der Spiegel steht eingefroren und sichtbar unter einem anderen Fenster (Kamera, Google Play ...). */
     val mirrorCovering: Boolean get() = mirrorFrozen && mirrorShown && mirrorWindowId >= 0
 
+    /** Spiegel ist an YouTubes Fenster geheftet und hat ein Bild unserer Leiste (kann sofort gezeigt werden). */
+    val mirrorReady: Boolean get() = mirrorSurface != null && mirrorWindowId >= 0 && mirrorPlaced && !mirrorRect.isEmpty
+
     /** Spiegel an YouTubes Hauptfenster [windowId] heften (-1 = keiner, z. B. Splitscreen, Bild-in-Bild). */
 
     fun mirrorWindow(windowId: Int) {

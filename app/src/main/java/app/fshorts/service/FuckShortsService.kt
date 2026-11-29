@@ -104,6 +104,14 @@ class FuckShortsService : AccessibilityService() {
     /** Element der gemerkten Liste ([hidesFeed]) für die Früh-Messung. */
     @Volatile
     private var earlyChild: AccessibilityNodeInfo? = null
+    /** Lage (Oberkante) und Zeit, als [probeChild] bzw. [earlyChild] bereitgelegt wurden (Ausgangslage der nächsten Messung). */
+    @Volatile private var probeChildTop = 0
+    @Volatile private var probeChildAt = 0L
+    @Volatile private var earlyChildTop = 0
+    @Volatile private var earlyChildAt = 0L
+    /** YouTube ab 21.46: bisheriger Weg der Liste nach oben bzw. unten (siehe probeLoop), über Messungen hinweg. */
+    @Volatile private var carryUp = 0
+    @Volatile private var carryDown = 0
     @Volatile
     private var presenceRunning = false
     /** Seit wann unsere weggescrollt ist (für die Rückkehr-Prüfung). */
@@ -1078,9 +1086,7 @@ class FuckShortsService : AccessibilityService() {
             // Hier blendet YouTube beim Scrollen aus (schon gesehen): unsere fährt beim schnellen Runterwischen gleich mit.
             // Sonst (noch nicht gesehen, Mein YouTube, Suchergebnisse) nur beobachten: Bewegt sich die Liste, keine volle
             // Suche (sie hielte das Mitfahren nach der Abfrage der echten an).
-            // Mit Mini-Player beginnt YouTubes Wegfahren erst ~150 ms nach der Listenbewegung (gemessen 21.11.): dann nicht
-            // selbst früh wegfahren (unsere wäre voraus, 7 Bilder echte Leiste), sondern der beobachteten echten folgen.
-            val early = hidesFeed != null && lastUiState?.selected != TabKind.YOU && !miniPlayerOpen
+            val early = hidesFeed != null && lastUiState?.selected != TabKind.YOU
             startDirectionProbe(if (early) PROBE_DOWN_EARLY else PROBE_OBSERVE)
             // Gleich keine volle Suche starten: Wird gewischt, hielte sie unsere Animation an. Bewegt sich die Liste nach
             // TAP_RELEASE_MS nicht (Tipp), gibt die Messung das wieder frei.
@@ -1113,7 +1119,9 @@ class FuckShortsService : AccessibilityService() {
         }
         val scr = Rect(screen)
         val trace = app.fshorts.BuildConfig.DEBUG && Log.isLoggable(TRACE_TAG, Log.VERBOSE)
-        probeHandler.post { runDirectionProbe(gen, feed, scr, trace, mode) }
+        // Letztes Scrollen vor dieser Berührung (die Meldungen der neuen Bewegung kommen erst danach).
+        val scrollBefore = lastScrollAt
+        probeHandler.post { runDirectionProbe(gen, feed, scr, trace, mode, scrollBefore) }
     }
 
     /**
@@ -1122,9 +1130,9 @@ class FuckShortsService : AccessibilityService() {
      * Danach (Liste steht) gleich ein Element in der Mitte für das nächste Fingerauflegen bereitlegen: Das Suchen
      * dauerte beim Wischen bis 330 ms, so lange sah man die hochfahrende echte (gemessen 17.11.: 15 Bilder).
      */
-    private fun runDirectionProbe(gen: Int, feedIn: AccessibilityNodeInfo?, scr: Rect, trace: Boolean, mode: Int) {
+    private fun runDirectionProbe(gen: Int, feedIn: AccessibilityNodeInfo?, scr: Rect, trace: Boolean, mode: Int, scrollBefore: Long) {
         probeReady = false
-        val last = probeLoop(gen, feedIn, scr, trace, mode)
+        val last = probeLoop(gen, feedIn, scr, trace, mode, scrollBefore)
         probeReady = false
         if (gen != probeGen) return
         val r = Rect()
@@ -1135,6 +1143,7 @@ class FuckShortsService : AccessibilityService() {
         if (mode == PROBE_OBSERVE) return
         if (mode == PROBE_DOWN_EARLY) {
             earlyChild = if (inMiddle(last)) last else feedIn?.takeIf { it.refresh() }?.let { scanner.pickFeedChild(it, scr) }
+            earlyChild?.let { if (it.refresh()) { it.getBoundsInScreen(r); earlyChildTop = r.top; earlyChildAt = SystemClock.uptimeMillis() } }
             return
         }
         if (mode != PROBE_UP || !overlay.isScrolledAway) return
@@ -1142,11 +1151,12 @@ class FuckShortsService : AccessibilityService() {
             val feed = feedIn?.takeIf { it.refresh() } ?: youTubeMainRoot()?.let { scanner.findFeedQuick(it, scr) }
             feed?.let { scanner.pickFeedChild(it, scr) }
         }
+        probeChild?.let { if (it.refresh()) { it.getBoundsInScreen(r); probeChildTop = r.top; probeChildAt = SystemClock.uptimeMillis() } }
         if (trace) Log.d(TAG, "Richtung: Element für nächstes Mal ${if (probeChild != null) "bereit" else "nicht gefunden"}")
     }
 
     /** Die eigentliche Messung (siehe [startDirectionProbe]). Gibt das zuletzt gemessene Listen-Element zurück. */
-    private fun probeLoop(gen: Int, feedIn: AccessibilityNodeInfo?, scr: Rect, trace: Boolean, mode: Int): AccessibilityNodeInfo? {
+    private fun probeLoop(gen: Int, feedIn: AccessibilityNodeInfo?, scr: Rect, trace: Boolean, mode: Int, scrollBefore: Long): AccessibilityNodeInfo? {
         val down = mode != PROBE_UP
         val early = mode == PROBE_DOWN_EARLY
         // Nur beobachten (unsere steht, YouTube blendet hier vielleicht nicht aus): nichts auslösen, nur bei Bewegung die
@@ -1173,13 +1183,27 @@ class FuckShortsService : AccessibilityService() {
         }
         // Das gemerkte Element nur nehmen, wenn es noch sichtbar in der Mitte steht: Ist es beim Weiterscrollen aus dem
         // Bild gerutscht, bewegt es sich nicht mehr (gemessen 16.11.: bis 250 ms "0 px", obwohl die Liste lief).
+        // Ausgangslage: die beim Bereitlegen gemessene Lage, wenn seither nicht gescrollt wurde. Die erste Abfrage kommt oft erst
+        // 50–70 ms nach dem Finger; die Bewegung bis dahin fehlte sonst (gemessen 24.11.: Summe zu klein, unsere 3 Bilder zu spät).
+        val storedTop = if (early) earlyChildTop else probeChildTop
+        val storedAt = if (early) earlyChildAt else probeChildAt
         var picked: Pair<AccessibilityNodeInfo, Int>? = (if (early) earlyChild else probeChild)?.takeIf { it.refresh() && it.isVisibleToUser }?.let { c ->
             c.getBoundsInScreen(r)
-            if (r.height() > 0 && r.top > scr.top + scr.height() / 8 && r.top < scr.bottom - scr.height() / 4) c to r.top else null
+            val fresh = storedAt > scrollBefore && storedAt < lastTouchAt && kotlin.math.abs(r.top - storedTop) < scr.height() / 2
+            if (r.height() > 0 && (fresh || (r.top > scr.top + scr.height() / 8 && r.top < scr.bottom - scr.height() / 4))) c to (if (fresh) storedTop else r.top) else null
         }
         val minDist = DIR_PROBE_DP * density
         val riseSpeed = DIR_SPEED_DP_MS * density
         val hideSpeed = HIDE_SPEED_DP_MS * density
+        // YouTube ab 21.46: Weg-Summe in schnellen Bildern statt einzelnem Sprung (siehe unten).
+        val distRule = ytDistanceRule()
+        val fastSpeed = FAST_FRAME_DP_MS * density
+        val riseDistPx = (RISE_DIST_DP * density).toInt()
+        val hideDistPx = (HIDE_DIST_DP * density).toInt()
+        val hideFastSpeed = HIDE_FAST_DP_MS * density
+        // Summe aus früheren Messungen weiterführen (YouTube zählt über mehrere Wischer).
+        var runUp = if (distRule) carryUp else 0
+        var runDown = if (distRule) carryDown else 0
         // Verlauf: Zeit (Mitte der Abfrage) und Lage des Inhalts seit dem Fingerauflegen (+ = nach unten = hochwischen).
         val ts = LongArray(DIR_SAMPLES)
         val ps = IntArray(DIR_SAMPLES)
@@ -1363,8 +1387,27 @@ class FuckShortsService : AccessibilityService() {
                 probeReady = false
                 continue
             }
+            // YouTube ab 21.46 (gemessen 24.11.2026): Die Leiste reagiert erst, wenn die Liste in schnellen Bildern (je ≥ ~23 px)
+            // zusammen ~460 px gerutscht ist (Hochkommen 4,4 px/ms nach +232 ms, 3,0 nach +266, 2,0 nach +358, 1,0 nie;
+            // Wegfahren 3,0 nach +168, 2,0 nach +254, 1,4 nach +350, 1,0 nie). Langsame Bewegung setzt die Summe zurück.
+            // Genauer: YouTube zählt den ganzen Weg in einer Richtung (auch langsam, auch über mehrere Wischer, gemessen: nach
+            // langsamem Runterscrollen fuhr der nächste schnelle Wischer sofort weg) und löst aus, sobald die Summe ~460 px
+            // erreicht und das Bild schnell ist (≥ ~26 px). Die Summe beginnt neu, wenn die Richtung wechselt.
+            if (distRule) {
+                if (moved > 0) {
+                    runUp += moved
+                    if (moved > 4) runDown = 0
+                } else if (moved < 0) {
+                    runDown -= moved
+                    if (-moved > 4) runUp = 0
+                }
+                carryUp = runUp
+                carryDown = runDown
+            }
+            val hideNow = if (distRule) runDown >= hideDistPx && -v >= hideFastSpeed else -v >= hideSpeed && -pos > slop
+            val riseNow = if (distRule) runUp >= riseDistPx && v >= fastSpeed else v >= riseSpeed && moved > 0 && pos > minDist
             if (rose) {
-                if (-v >= hideSpeed && -pos > slop) {
+                if (hideNow) {
                     handler.postAtFrontOfQueue {
                         if (gen != probeGen || overlay.isScrolledAway || !overlay.isShowing || !scrollFollowPage()) return@postAtFrontOfQueue
                         earlyAwayAt = SystemClock.uptimeMillis()
@@ -1372,45 +1415,55 @@ class FuckShortsService : AccessibilityService() {
                         reason("Richtungswechsel: Runterwischen schnell (${"%.2f".format(-v)} px/ms) nach dem Hereinfahren, unsere springt hoch und fährt weg")
                         followAway(SystemClock.uptimeMillis() - t)
                     }
+                    carryUp = 0
+                    carryDown = 0
                     return null
                 }
             } else if (down) {
-                if (!observe && -v >= hideSpeed && -pos > slop) {
+                if (!observe && hideNow) {
                     // Wegfahren: YouTube hat schon mit dem auslösenden Bild begonnen. Unsere beginnt bei der neusten Messung
                     // (eher etwas später: fährt sie früher als die echte, sähe man diese darüber).
-                    // Klar schnell von Anfang an (erkannt kurz nach der ersten Bewegung): YouTube löste schon mit dem ersten
-                    // Bild aus, spätestens ~1 Bild vor unserer ersten Messung mit Bewegung. Dann von dort an (gemessen 19.11.:
+                    // Bis 21.45, klar schnell von Anfang an (erkannt kurz nach der ersten Bewegung): YouTube löste schon mit dem
+                    // ersten Bild aus, spätestens ~1 Bild vor unserer ersten Messung mit Bewegung. Dann von dort an (gemessen 19.11.:
                     // sonst begann unsere 3–6 Bilder später).
-                    val fromStart = firstDownAt != 0L && t - firstDownAt <= HIDE_FAST_START_MS
+                    val fromStart = !distRule && firstDownAt != 0L && t - firstDownAt <= HIDE_FAST_START_MS
                     val since = if (fromStart) (t - firstDownAt - HIDE_START_SLACK_MS).coerceAtLeast(0L) else 0L
-                    post(if (early) "Runterwischen schnell (${"%.2f".format(-v)} px/ms), unsere fährt mit der echten weg"
-                        else "Runterwischen schnell (${"%.2f".format(-v)} px/ms), echte schon weg, unsere fährt runter",
+                    val sum = if (distRule) ", Summe $runDown px" else ""
+                    post(if (early) "Runterwischen schnell (${"%.2f".format(-v)} px/ms$sum), unsere fährt mit der echten weg"
+                        else "Runterwischen schnell (${"%.2f".format(-v)} px/ms$sum), echte schon weg, unsere fährt runter",
                         rise = false, since, t)
+                    carryUp = 0
+                    carryDown = 0
                     return null
                 }
-            } else if (v >= riseSpeed && moved > 0 && pos > minDist) {
+            } else if (riseNow) {
                 // War bisher langsam und springt plötzlich (z. B. ein Element ändert die Grösse, gemessen 17.11.: 175 px in
                 // einem Schritt, YouTube zeigte nichts): erst glauben, wenn auch die nächste Messung schnell weiterläuft.
-                val wasSlow = firstUpAt != 0L && now - firstUpAt > DIR_CONFIRM_AFTER_MS
+                val wasSlow = !distRule && firstUpAt != 0L && now - firstUpAt > DIR_CONFIRM_AFTER_MS
                 if (wasSlow && confirmAt == 0L) {
                     confirmAt = t
                 } else {
-                    // YouTubes Animation beginnt ~RISE_START_MS nach dem auslösenden Bild. Das lag frühestens kurz nach der
-                    // letzten Messung, bei der die Liste noch stand, spätestens am Anfang des Messfensters.
-                    // Vorsichtig früh schätzen (Messung der Liste ist um 1–2 Bilder unsicher): eher zu früh als zu spät.
-                    val trig = maxOf(stillAt, t - RISE_TRIG_BACK_MS)
-                    // Mit Mini-Player kommt YouTubes Leiste später (gemessen 21.11.: +120 bis +260 ms).
-                    val mini = if (miniPlayerOpen) MINI_RISE_EXTRA_MS else 0L
-                    post("Hochwischen schnell (${"%.2f".format(v)} px/ms, $pos px), unsere kommt", rise = true,
-                        t - trig - RISE_START_MS - mini + RISE_LEAD_MS, t)
+                    // YouTubes Animation beginnt ~RISE_START_MS nach dem auslösenden Bild. Ab 21.46 ist das (fast) jetzt (Summe eben
+                    // erreicht). Bis 21.45: frühestens kurz nach der letzten Messung, bei der die Liste noch stand, spätestens am
+                    // Anfang des Messfensters – vorsichtig früh geschätzt (lieber zu früh als zu spät).
+                    val phase = if (distRule) RISE_LEAD_DIST_MS - RISE_START_MS else {
+                        val trig = maxOf(stillAt, t - RISE_TRIG_BACK_MS)
+                        t - trig - RISE_START_MS + RISE_LEAD_MS
+                    }
+                    val sum = if (distRule) ", Summe $runUp px" else ""
+                    post("Hochwischen schnell (${"%.2f".format(v)} px/ms, $pos px$sum), unsere kommt", rise = true, phase, t)
+                    carryUp = 0
+                    carryDown = 0
                     // Richtungswechsel in derselben Berührung: Läuft die Liste danach schnell runter, springt YouTubes Leiste in die
                     // Ruhelage und fährt weg (gemessen 19.11.). Während unserer Animation fragt sonst niemand die echte ab: weiter
                     // messen, aber nur auf Seiten, wo YouTube beim Scrollen ausblendet.
-                    if (hidesFeed == null || lastUiState?.selected == TabKind.YOU || miniPlayerOpen) return null
+                    if (hidesFeed == null || lastUiState?.selected == TabKind.YOU) return null
                     rose = true
                     n = 0
                     pos = 0
                     firstDownAt = 0L
+                    runUp = 0
+                    runDown = 0
                     SystemClock.sleep(DIR_PROBE_STEP_MS)
                     continue
                 }
@@ -1421,6 +1474,29 @@ class FuckShortsService : AccessibilityService() {
             SystemClock.sleep(if (early) EARLY_STEP_MS else DIR_PROBE_STEP_MS)
         }
         return null
+    }
+
+    @Volatile private var ytRuleCheckedAt = 0L
+    @Volatile private var ytRule46 = true
+
+    /**
+     * YouTube ab 21.46 (gemessen 24.11.2026): Die Leiste reagiert beim Scrollen erst, wenn die Liste in einer Richtung ~460 px
+     * gerutscht ist und ein Bild schnell ist. Bis 21.45 entschied ein einzelnes schnelles Bild (> 23 px). Die Animationen sind
+     * gleich geblieben (Wegfahren wirkt in 21.46 manchmal abrupt, wenn YouTube Bilder auslässt).
+     * Version höchstens jede Minute nachsehen (YouTube kann sich im Hintergrund aktualisieren).
+     */
+    private fun ytDistanceRule(): Boolean {
+        val now = SystemClock.uptimeMillis()
+        if (ytRuleCheckedAt == 0L || now - ytRuleCheckedAt > YT_VERSION_CHECK_MS) {
+            ytRuleCheckedAt = now
+            ytRule46 = runCatching {
+                val parts = (packageManager.getPackageInfo(selectors.youtubePackage, 0).versionName ?: "").split('.')
+                val major = parts[0].toInt()
+                val minor = parts[1].toInt()
+                major > 21 || (major == 21 && minor >= 46)
+            }.getOrDefault(true)
+        }
+        return ytRule46
     }
 
     /** Wie weit YouTubes Hereinfahren schon ist, wenn ihre Leiste bei [top] steht (Rest ≈ Höhe·e^(−t/45 ms)). */
@@ -1506,6 +1582,7 @@ class FuckShortsService : AccessibilityService() {
                 }
                 probeFeed = feed
                 probeChild = feed?.let { scanner.pickFeedChild(it, scr) }
+                probeChild?.let { c -> val rr = Rect(); c.getBoundsInScreen(rr); probeChildTop = rr.top; probeChildAt = SystemClock.uptimeMillis() }
                 // Hier blendet YouTube beim Scrollen aus (eben gesehen): Ab jetzt fährt unsere auf dieser Seite beim schnellen
                 // Runterwischen gleich selbst mit weg (siehe PROBE_DOWN_EARLY).
                 if (learn && feed != null && feed != hidesFeed) {
@@ -1626,6 +1703,9 @@ class FuckShortsService : AccessibilityService() {
      */
     private fun onNavigation() {
         lastNavAt = SystemClock.uptimeMillis()
+        // Andere Seite: YouTubes Weg-Summe beginnt neu (siehe probeLoop).
+        carryUp = 0
+        carryDown = 0
         navFromRest = !hiddenByScroll
     }
 
@@ -2444,6 +2524,16 @@ class FuckShortsService : AccessibilityService() {
         }
         youTubeActive = false
         leftYouTube = true
+        // Handy mit Spiegel: Unsere schwebende Leiste weg, nur der Spiegel in YouTubes Fenster bleibt. Er liegt UNTER den
+        // Benachrichtigungen / Schnelleinstellungen wie YouTubes eigene Leiste: verwischt hinter dem Schleier, beim Zuklappen
+        // kommt er genau mit dem Bild darunter hervor. Vorher: Fläche in Schleierfarbe und beim Zuklappen eine Lücke (gemessen
+        // 29.11.: Schnelleinstellungen hochgewischt, 5 Bilder echte Leiste mit Shorts).
+        if (!isTablet && splitBounds == null && overlay.mirrorReady) {
+            reason("Benachrichtigungen offen, nur Spiegel unter dem Schleier")
+            if (overlay.isShowing) overlay.hideKeepMirror(showMirror = true) else overlay.showMirrorNow()
+            handler.postDelayed({ scheduleScan() }, POLL_MS)
+            return true
+        }
         val shelf = shade.findAccessibilityNodeInfosByViewId("$SYSTEM_UI:id/notificationShelf").firstOrNull()
         val r = Rect().also { shelf?.getBoundsInScreen(it) }
         val visible = shelf?.isVisibleToUser == true
@@ -2495,6 +2585,11 @@ class FuckShortsService : AccessibilityService() {
      */
     private fun onShadeTouched() {
         shadeTouchAt = SystemClock.uptimeMillis()
+        // Mit Spiegel unter dem Schleier: nichts zu tun (er kommt beim Zuklappen von selbst hervor).
+        if (!isTablet && splitBounds == null && overlay.mirrorReady && !overlay.isShowing) {
+            scheduleScan()
+            return
+        }
         val rest = restBounds ?: return
         val state = lastUiState ?: return
         if (shadeTouchAt - shadeClosingAt >= SHADE_GAP_MS) overlay.showVeiled(rest, state, shadeVeil ?: defaultVeil())
@@ -4087,8 +4182,17 @@ class FuckShortsService : AccessibilityService() {
         private const val TAP_RELEASE_MS = 50L
         /** Wegfahren: erkannt höchstens so lange nach der ersten Bewegung = von Anfang an schnell (YouTube löste sofort aus). */
         private const val HIDE_FAST_START_MS = 45L
-        /** Mini-Player offen: YouTubes Leiste kommt beim Hochwischen so viel später (vorsichtig, gemessen +120 bis +260 ms). */
-        private const val MINI_RISE_EXTRA_MS = 100L
+        /** YouTube ab 21.46: "schnelles Bild" ab so viel (dp/ms; 23 px pro Bild = 0,48 dp/ms), und so viel Weg (dp) in solchen
+         *  Bildern, dann kommt (Hochwischen) bzw. fährt weg (Runterwischen) die Leiste. YouTube: ~460 px = 160 dp. Hochkommen etwas
+         *  früher (lieber zu früh), Wegfahren etwas später (fährt unsere früher, sähe man die echte). */
+        private const val FAST_FRAME_DP_MS = 0.46f
+        /** Wegfahren erst bei so schnellem Bild (YouTube: ~26 px pro Bild = 0,54 dp/ms; etwas darüber, lieber später). */
+        private const val HIDE_FAST_DP_MS = 0.58f
+        private const val RISE_DIST_DP = 120f
+        /** YouTube ab 21.46: unsere Animation so viel früher als YouTubes (Messung der Summe hinkt um 1–2 Bilder). */
+        private const val RISE_LEAD_DIST_MS = 25L
+        private const val HIDE_DIST_DP = 163f
+        private const val YT_VERSION_CHECK_MS = 60_000L
         /** ... und unsere beginnt so viel nach dieser ersten Bewegung (lieber etwas später als die echte). */
         private const val HIDE_START_SLACK_MS = 16L
         /** YouTubes Hereinfahren beginnt so viele ms nach dem auslösenden Bild (Liste springt > Touch-Slop). */
