@@ -2187,7 +2187,10 @@ class FuckShortsService : AccessibilityService() {
             leftWithoutBar = false
             // Vorne ist die Kamera (z. B. nach der Fotos-Frage zurück): dort gibt es keine Leiste. Vorher blitzte
             // unsere ~0,13 s über der Kamera auf (gemessen 15.11.).
-            val onCamera = foreground.windowId == cameraWindowId || foreground.windowId == barlessWindowId
+            // YouTubes Hauptfenster gilt dabei nie als "Fenster ohne Leiste" (das war es oft nur kurz beim Starten, gemessen 29.11.:
+            // danach beim Zurückkehren 8–10 Bilder echte Leiste mit Shorts).
+            val onCamera = foreground.windowId == cameraWindowId ||
+                (foreground.windowId == barlessWindowId && barlessWindowId != barWindowId)
             if (rest != null && state != null && !watchPageOpen && !restoredState && !afterKeyboard && !wasBarless && !onCamera) {
                 reason("YouTube wieder vorne, unsere sofort")
                 youTubeActive = true
@@ -2414,6 +2417,13 @@ class FuckShortsService : AccessibilityService() {
             }
             if (now - preShownAt < PRE_SHOW_HOLD_MS || waitingForNewWindow(now) || now - themeChangedAt < THEME_HOLD_MS) {
                 // Kamera fährt noch weg bzw. kommt gleich: unsere Leiste stehen lassen, gleich nochmal nachsehen.
+                handler.postDelayed({ scheduleScan() }, POLL_MS)
+                return
+            }
+            // YouTube eben wieder nach vorne gekommen: Die Leiste ist oft schon zu sehen, wird aber erst später gemeldet. Unsere
+            // stehen lassen und gleich nochmals nachsehen (sonst kurz die echte, gemessen 29.11.: 8–10 Bilder).
+            if (now - enteredYouTubeAt < RETURN_GRACE_MS && root.windowId == barWindowId && overlay.isShowing && !watchPageOpen) {
+                reason("YouTube eben zurück, Leiste noch nicht gemeldet, unsere bleibt")
                 handler.postDelayed({ scheduleScan() }, POLL_MS)
                 return
             }
@@ -4180,6 +4190,8 @@ class FuckShortsService : AccessibilityService() {
         const val PROBE_OBSERVE = 3
         /** Fingerauflegen: Bewegt sich die Liste nach so vielen ms noch nicht (Tipp), Pause der vollen Suche aufheben. */
         private const val TAP_RELEASE_MS = 50L
+        /** YouTube eben wieder vorne: so lange zählt "Leiste nicht gefunden" noch nicht (YouTube baut noch auf). */
+        private const val RETURN_GRACE_MS = 1_000L
         /** Wegfahren: erkannt höchstens so lange nach der ersten Bewegung = von Anfang an schnell (YouTube löste sofort aus). */
         private const val HIDE_FAST_START_MS = 45L
         /** YouTube ab 21.46: "schnelles Bild" ab so viel (dp/ms; 23 px pro Bild = 0,48 dp/ms), und so viel Weg (dp) in solchen
