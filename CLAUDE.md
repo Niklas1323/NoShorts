@@ -1272,3 +1272,71 @@ Achtung: `swcont` tippt blind auf "Continue" – nur nutzen, wenn das Test-Fenst
 bei runden Inhalten (DJ-Teller, Zahnräder, Filamentrollen) – Bilder immer ansehen.
 Testfehler (ohne Folgen): Ein falsch umgerechneter Tipp öffnete die Datenschutzerklärung in Chrome (Chrome übersetzte
 sie), mit Zurück zu. Ein offenes Code-Feld bekam Buchstaben von Wischern ab ("CT cr f"), nicht eingelöst.
+
+### 19.–30.11.2026 (Terminal, Pixel 9, Benutzer Leon) – Scrollen wie das Original (YouTube 21.45 und 21.46)
+Auftrag `docs/terminal-prompt-scrollen.md`. Gemessen mit `FShortsGhost` (unsere unsichtbar), `screenrecord` + eigenem
+Mess-Programm (Java, `C:\Users\A023985\ptest\jt\Trk.java`: Listenweg pro Bild, Lage/Grösse von Profilbild und Plus).
+YouTube hat sich mitten im Auftrag aktualisiert (20.11.: 21.45.82 → 21.46.522), beide Versionen sind eingebaut
+(`ytDistanceRule()` liest YouTubes Version).
+
+**Wie YouTubes Leiste sich bewegt (folgt NIE dem Finger, spielt immer dieselbe feste Animation ab):**
+
+| | YouTube 21.45 | YouTube 21.46 |
+|---|---|---|
+| Auslöser | ein Bild, in dem die Liste > 23 px (Touch-Slop) springt | Weg in einer Richtung ≥ ~460 px (auch langsam, auch über mehrere Wischer; Richtungswechsel setzt zurück) UND ein Bild ≥ ~26 px |
+| Runter 3–7 px/ms | weg ab +16 ms | weg ab +148…168 ms |
+| Runter 2,0 / 1,4 / 1,0 px/ms | +19 / +16 / bleibt | +237 / +352 / bleibt |
+| Hoch 4,4 / 3,0 / 2,0 px/ms | sichtbar +113 / +116 / +115 ms | +232 / +268 / +351 ms |
+| Hoch 1,2 / 1,0 px/ms | nur wenn ein Bild ≥ 24 px springt / nie | nie |
+| nach langsamem Runterscrollen schneller Wischer | – | sofort weg (+14 ms, Summe war schon voll) |
+| Hereinfahren | Fläche ab ganz unten, Rest ≈ Höhe·e^(−t/45 ms), sichtbar ~55 ms nach Start; Knöpfe halbe Strecke, wachsen 0,46 → 0,70 → 0,89 → 1,0 (je 1 Bild), ohne Ausblenden; Profilbild nicht kleiner, sondern oben abgedeckt (Kante = Oberkante + 46 px), rutscht ≤ 6 px | gleich |
+| Wegfahren | +1, +4, +12, +30, +69, +117 px pro Bild ≈ Höhe·(t/125 ms)^2,9; Knöpfe schrumpfen in den letzten 2–3 Bildern | gleiche Kurve, wirkt manchmal abrupt (YouTube lässt Bilder aus) |
+| Runter → sofort hoch | fährt fertig weg, kommt ~118 ms nach dem Hoch-Ruck normal | – |
+| Hoch → sofort runter | springt in die Ruhelage, fährt von dort normal weg | – |
+| Finger bleibt liegen / Liste stösst oben an | nichts / kommt nicht zurück (auch nicht beim Neuladen) | gleich |
+| Mein YouTube, Suchergebnisse | blendet nie aus | gleich |
+| Abos, Mini-Player, hell, klassisch/modern | wie Startseite (die echte ist immer gleich) | gleich |
+
+**Ergebnis (unsere, letzter Stand, Bild für Bild gegen die echte):**
+
+| Situation | echte | unsere vorher (19.11. früh) | unsere nachher | echte sichtbar? |
+|---|---|---|---|---|
+| Hoch schnell 4,4 px/ms (21.45) | +113 ms | +49…66 ms (zu früh), Symbole volle Strecke | +115 ms, Kurve ≤ 6 px Abweichung | 0 |
+| Hoch 1,2 / 1,45 / 1,8 (21.45) | +112…132 | +49…100 | +99…120 | 0 |
+| Hoch 1,0 (21.45) | bleibt weg | kam (falsch) | bleibt weg | 0 |
+| Runter schnell (21.45) | +13…19 ms | +284…364 ms (!) | +65…127 ms (fertig ~1–2 Bilder nach der echten) | 0 |
+| Hoch 4,4 / 3,0 / 2,0 (21.46) | +234 / +268 / +351 | – | +232 / +266 / +299 | 0 |
+| Runter 3,6 / 2,0 / 1,4 (21.46) | +148…167 / +237 / +352 | – | +199…232 / +266 / +385 (bewusst etwas später) | 0 |
+| nach langsamem Runter sofort weg (21.46) | +14 | – | +13 | 0 |
+| Suchergebnisse / Mein YouTube (6 Wischer, bis 4,4 px/ms) | bleibt | – | bleibt | 0 |
+| Lange Kontrolle je 65 s: Startseite, Abos, Mein YouTube, hell + Mini-Player, modern + Mini-Player | – | – | – | 0 (Treffer der Erkenner = rosa/runde Bildinhalte, Bilder geprüft) |
+| Schnelleinstellungen hochgewischt | – | 5 Bilder echte mit Shorts | Spiegel unter dem Schleier, 0 | 0 |
+| YouTube wieder öffnen (nach "keine Leiste") | – | 8–10 Bilder echte | 0 | 0 |
+| Regression: Tabs 6/6, Plus (Zurück, X), Suche, ⋮, Benachrichtigungen, App wechseln, App-Übersicht, Home + öffnen, Video runterwischen, Drehen | – | – | alle 0 | 0 |
+
+**Was im Code geändert wurde:**
+- `BottomBarOverlay.scrollRise(phaseMs)` / `scrollAway(phaseMs)`: Kurven wie oben, laufen ab einer Phase (unsere startet an derselben
+  Stelle wie YouTubes Animation). Knöpfe: `popIn` fährt nur halbe Strecke, wächst um die eigene Mitte, Profilbild wird abgedeckt
+  (`avatarTop`), Schrift der klassischen Leiste schrumpft wie die Knöpfe. Richtungswechsel: `pendingRise` (erst fertig wegfahren),
+  Wegfahren während Hereinfahren springt zuerst in die Ruhelage.
+- `TouchWatcher` läuft im eigenen Thread und liefert die echte Ereigniszeit (`onTouchDown`). Vorher kam "Finger auf" oft erst nach
+  einer laufenden Suche (bis 0,4 s).
+- `probeLoop`: Modi `PROBE_UP`, `PROBE_DOWN_GONE`, `PROBE_DOWN_EARLY` (unsere fährt beim schnellen Runterwischen selbst mit, nur auf
+  Seiten, wo YouTube nachweislich ausblendet: `hidesFeed`, gelernt beim ersten Ausblenden), `PROBE_OBSERVE`. 21.46: Weg-Summe
+  `runUp`/`runDown` mit `carryUp`/`carryDown` über Wischer hinweg. Ausgangslage = beim Bereitlegen gespeicherte Lage
+  (`probeChildTop`), sonst fehlte die Bewegung vor der ersten Abfrage.
+- Volle Suche pausiert, solange die Liste bewegt wird (`scanHoldUntil`, Abbruch-Punkte `yieldIfScrolling`); bei einem Tipp wird die
+  Pause nach 50 ms freigegeben.
+- Benachrichtigungen/Schnelleinstellungen: nur der Spiegel bleibt (liegt in YouTubes Fenster UNTER dem Schleier, verwischt wie die
+  echte und kommt beim Zuklappen nahtlos hervor). Die Fläche in Schleierfarbe nur noch ohne Spiegel (Tablet, Splitscreen).
+- Zurück nach YouTube: Hauptfenster gilt nie als "Fenster ohne Leiste"; 1 s nach dem Zurückkehren bleibt unsere, auch wenn YouTube
+  seine Leiste noch nicht meldet (`RETURN_GRACE_MS`).
+
+**Bewusst nicht 1:1 (Sicherheit vor Gleichheit):** Wegfahren beginnt 1–4 Bilder nach der echten (früher hiesse: echte sichtbar).
+Mittleres Hochwischen (21.46, 2 px/ms) kommt unsere ~50 ms früher. Bei sehr ruckartigem Zurück-Runterwischen nach dem Hereinfahren in
+derselben Berührung bleibt unsere oben (die echte fährt weg) – sicher, aber nicht gleich. Mit Mini-Player: wie ohne.
+
+**Test-Fallen:** `monkey -p … 1` schickt ein zufälliges Ereignis (drehte den Bildschirm!) → YouTube mit `am start -n …` öffnen.
+Superwalls Test-Fenster in Test-Versionen: "Continue" (Startrechte bleiben). Lange Reihen stossen sonst oben/unten an die Liste
+(langsames Netz lädt nicht nach) → Reihen ausgleichen. Hilfen: `C:\Users\A023985\ptest\sess.sh` (`std2`, `s46`, `s46cmp`,
+`summ`, `leak`, `longchk`, `shadeser`, `leave`).
